@@ -282,6 +282,12 @@ Plans and applies upgrades, then hands the lock file to Terraform (or OpenTofu).
 a bare path selects only that module, and `/**` includes descendants. A filter
 that matches no modules emits a warning on stderr.
 
+A provider whose registry lookup fails is skipped, with the registry error as
+its reason in the plan's skipped list, and every other provider is still
+planned and applied. The command then exits `1` and prints `Error:` naming each
+failed lookup, so a CI job still notices; `--json` output keeps its usual
+top-level keys.
+
 **Examples**
 
 ```powershell
@@ -456,7 +462,7 @@ provlift version --json
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Error, a refused/unsupported operation (including a missing or timed-out Terraform, or a lock result `upgrade` refuses), or `check --exit-code` with one or more registry lookup failures |
+| `1` | Error, a refused/unsupported operation (including a missing or timed-out Terraform, or a lock result `upgrade` refuses), `upgrade` after one or more registry lookup failures (the other providers are still upgraded), or `check --exit-code` with one or more registry lookup failures |
 | `2` | `check --exit-code`: upgrades are available and all lookups succeeded; `drift --exit-code`: inconsistencies found |
 | `3` | Terraform reported a failure (`fmt`, `init`, `providers lock`, `validate` or `plan`) |
 
