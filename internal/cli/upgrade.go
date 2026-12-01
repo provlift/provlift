@@ -203,10 +203,19 @@ func runUpgrade(cmd *cobra.Command, g *globalOptions, opts *upgradeOptions) (out
 	vs := fetchVersions(ctx, ws.reg, eligibleProviders(ws, opts.selectors, opts.modules), platforms)
 	statuses := collectStatuses(ws, vs, opts.selectors, opts.modules, g.includePrerelease)
 
-	plan, err := buildPlan(ws, statuses, vs, requested, explicit, opts.pinUnconstrained, opts.raiseFloor, opts.nextMajor, opts.exactLevel, g.includePrerelease)
+	plan, lookupErr, err := buildPlan(ws, statuses, vs, requested, explicit, opts.pinUnconstrained, opts.raiseFloor, opts.nextMajor, opts.exactLevel, g.includePrerelease)
 	if err != nil {
 		return exitWith(ExitError, err)
 	}
+	// A failed registry lookup skips only that provider (see fetchVersions):
+	// the others are planned and applied, and the command still exits
+	// nonzero once its output is written, so CI notices the failure. This
+	// runs before the JSON writer above, which keeps the envelope intact.
+	defer func() {
+		if outcome == nil && lookupErr != nil {
+			outcome = exitWith(ExitError, lookupErr)
+		}
+	}()
 
 	result["plan"] = plan
 	result["pull_request"] = pullrequest.Build(plan, nil, nil)
@@ -365,7 +374,10 @@ func resolveLockMirror(ws *workspace, opts *upgradeOptions) (terraform.LockMirro
 	return mirror, nil
 }
 
-func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, requested upgrade.Level, explicit *version.Version, pin, raiseFloor, nextMajor, exactLevel, includePrerelease bool) (*upgrade.Plan, error) {
+// buildPlan returns the plan and, separately, the registry lookups that
+// failed. A failed lookup becomes a skip of that provider rather than ending
+// the run, so it is reported as lookupErr alongside a usable plan.
+func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, requested upgrade.Level, explicit *version.Version, pin, raiseFloor, nextMajor, exactLevel, includePrerelease bool) (plan *upgrade.Plan, lookupErr error, err error) {
 	opts := upgrade.PlanOptions{
 		Level:             requested,
 		ExactLevel:        exactLevel,
@@ -381,6 +393,7 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 	// reported as blocking the very upgrade that lifts it.
 	planned := map[*upgrade.Status]plannedStatus{}
 	rewrites := map[string]string{}
+	var lookupErrs []error
 	for _, st := range statuses {
 		mod := findModule(ws, st.Module)
 		if mod == nil || mod.IsRoot {
@@ -388,7 +401,7 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 		}
 		result, err := planStatus(ws, mod, st, vs, opts)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		planned[st] = result
 		if result.action != nil && result.action.Constraint.Changed {
@@ -400,7 +413,7 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 		deps = withLocalRewrites(loadDependencyConstraints(ws), rewrites)
 	}
 
-	plan := &upgrade.Plan{}
+	plan = &upgrade.Plan{}
 	for _, st := range statuses {
 		mod := findModule(ws, st.Module)
 		if mod == nil {
@@ -413,8 +426,11 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 			}
 			var err error
 			if result, err = planStatus(ws, mod, st, vs, opts); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+		}
+		if result.lookupErr != nil {
+			lookupErrs = append(lookupErrs, result.lookupErr)
 		}
 		if result.action != nil {
 			plan.Actions = append(plan.Actions, *result.action)
@@ -422,7 +438,7 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 			plan.Skipped = append(plan.Skipped, result.skip)
 		}
 	}
-	return plan, nil
+	return plan, errors.Join(lookupErrs...), nil
 }
 
 // plannedStatus is the outcome of planning one requirement: an action, or the
@@ -430,6 +446,9 @@ func buildPlan(ws *workspace, statuses []*upgrade.Status, vs versionSet, request
 type plannedStatus struct {
 	action *upgrade.Action
 	skip   upgrade.Skip
+
+	// lookupErr is set when the skip is a failed registry lookup.
+	lookupErr error
 }
 
 func planStatus(ws *workspace, mod *model.Module, st *upgrade.Status, vs versionSet, opts upgrade.PlanOptions) (plannedStatus, error) {
@@ -457,7 +476,9 @@ func planStatus(ws *workspace, mod *model.Module, st *upgrade.Status, vs version
 		return plannedStatus{}, fmt.Errorf("%s is published for %s but does not support the requested platforms", explicit, st.Source)
 	}
 	if st.Error != "" {
-		return plannedStatus{}, fmt.Errorf("registry lookup failed for %s in %s: %s", st.Source, st.Module, st.Error)
+		result := skip("registry lookup failed: " + st.Error)
+		result.lookupErr = fmt.Errorf("registry lookup failed for %s in %s: %s", st.Source, st.Module, st.Error)
+		return result, nil
 	}
 	if explicit != nil && !containsVersion(vs.Get(st.Address), explicit) {
 		return plannedStatus{}, fmt.Errorf("%s is not a published version of %s", explicit, st.Source)

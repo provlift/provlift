@@ -1081,6 +1081,64 @@ func TestUpgradeRegistryFailureReturnsError(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &result); err != nil || len(result) != 7 {
 		t.Fatalf("registry error did not emit the JSON envelope: %s (%v)", h.stdout.String(), err)
 	}
+	// The failed provider is a skip with the registry error as its reason,
+	// not an empty plan.
+	var plan struct {
+		Skipped []struct {
+			Source string `json:"source"`
+			Reason string `json:"reason"`
+		} `json:"skipped"`
+	}
+	if err := json.Unmarshal(result["plan"], &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Skipped) != 1 || !strings.HasSuffix(plan.Skipped[0].Source, "hashicorp/azurerm") ||
+		!strings.HasPrefix(plan.Skipped[0].Reason, "registry lookup failed: ") {
+		t.Fatalf("expected the failed lookup in plan.skipped: %s", result["plan"])
+	}
+	if !strings.Contains(err.Error(), "registry lookup failed for") {
+		t.Errorf("the returned error does not name the failed lookup: %v", err)
+	}
+}
+
+func TestUpgradeLookupFailureDoesNotBlockOtherProviders(t *testing.T) {
+	// azurerm's lookup fails; the GitHub provider is still planned and
+	// applied, and the run still exits nonzero so CI notices (#19).
+	h := newHarness(t, nil)
+	h.opts.jsonOut = true
+	h.fake.versions = map[string][]string{"integrations/github": {"6.2.1", "6.2.3"}}
+	err := h.run(t, newUpgradeCommand(h.opts), "--level", "patch", "--skip-init")
+	var coded *ExitCodeError
+	if !errors.As(err, &coded) || coded.Code != ExitError || !strings.Contains(err.Error(), "hashicorp/azurerm") {
+		t.Fatalf("a failed lookup must still exit 1 and name the provider, got %v", err)
+	}
+
+	var response struct {
+		Plan struct {
+			Actions []struct {
+				Source string `json:"source"`
+				To     string `json:"to"`
+			} `json:"actions"`
+			Skipped []struct {
+				Source string `json:"source"`
+				Reason string `json:"reason"`
+			} `json:"skipped"`
+		} `json:"plan"`
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(h.stdout.Bytes(), &envelope); err != nil || len(envelope) != 7 {
+		t.Fatalf("expected the usual JSON envelope: %s (%v)", h.stdout.String(), err)
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Plan.Actions) != 1 || !strings.HasSuffix(response.Plan.Actions[0].Source, "integrations/github") || response.Plan.Actions[0].To != "6.2.3" {
+		t.Fatalf("expected the GitHub upgrade to be planned: %s", h.stdout.String())
+	}
+	if len(response.Plan.Skipped) != 1 || !strings.HasSuffix(response.Plan.Skipped[0].Source, "hashicorp/azurerm") ||
+		!strings.HasPrefix(response.Plan.Skipped[0].Reason, "registry lookup failed: ") {
+		t.Fatalf("expected the failed azurerm lookup in plan.skipped: %s", h.stdout.String())
+	}
 }
 
 func TestUpgradeUnsupportedConstraintIsRefused(t *testing.T) {

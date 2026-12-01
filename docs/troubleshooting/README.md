@@ -153,6 +153,8 @@ name implies hashicorp/<name>, add an explicit source`.
   without internet access, see 12.16.
 - With `--exit-code`, `check` exits `1` when any lookup fails, so an
   unreachable registry fails the CI gate instead of passing it.
+- `upgrade` skips only the provider whose lookup failed, upgrades the rest,
+  and then exits `1`.
 
 ---
 
