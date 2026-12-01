@@ -299,3 +299,37 @@ func TestUpgradeRepeatedRunWithChildModulePlansNothing(t *testing.T) {
 		t.Errorf("the child should be reported as skipped with a reason: %+v", second.Plan.Skipped)
 	}
 }
+
+func TestCheckReportsCeilingOfLocalSubmoduleInsideVendoredModule(t *testing.T) {
+	// The root calls a remote module, which calls its own ./sub. Only the
+	// submodule caps azurerm, and it is vendored under .terraform/modules,
+	// which the repository scan skips (#13).
+	root := moduleFiles("hashicorp/azurerm", "~> 4.65", "4.65.0")
+	root["net.tf"] = `module "net" {
+  source = "git::https://github.com/acme/terraform-azurerm-net.git?ref=v1.2.0"
+}
+`
+	root[".terraform/modules/modules.json"] = `{"Modules":[{"Key":"","Source":"","Dir":"."},` +
+		`{"Key":"net","Source":"git::https://github.com/acme/terraform-azurerm-net.git?ref=v1.2.0","Dir":".terraform/modules/net"},` +
+		`{"Key":"net.sub","Source":"./sub","Dir":".terraform/modules/net/sub"}]}`
+	root[".terraform/modules/net/main.tf"] = "module \"sub\" {\n  source = \"./sub\"\n}\n"
+	root[".terraform/modules/net/sub/versions.tf"] = moduleFiles("hashicorp/azurerm", "< 4.70.0", "")["main.tf"]
+
+	h := newDriftHarness(t, map[string]map[string]string{"envs/a": root})
+	result := runCheckJSON(t, h)
+	if len(result.Providers) != 1 {
+		t.Fatalf("expected one provider, got %+v", result.Providers)
+	}
+	provider := result.Providers[0]
+	if provider.ExternalConstraint != "< 4.70.0" || !provider.BlockedByDependency ||
+		strings.Join(provider.ExternalSources, ",") != "terraform-azurerm-net v1.2.0" {
+		t.Errorf("the nested submodule's ceiling is not reported against its vendored parent: %+v", provider)
+	}
+
+	upgrade := runUpgradeJSON(t, h, "--provider", "azurerm", "--level", "minor", "--dry-run")
+	for _, action := range upgrade.Plan.Actions {
+		if action.To == "4.81.0" {
+			t.Errorf("upgrade planned past the nested ceiling: %+v", upgrade.Plan.Actions)
+		}
+	}
+}
