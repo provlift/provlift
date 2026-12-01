@@ -69,3 +69,20 @@ func selectConfigFiles(entries []os.DirEntry, openTofu bool) configFiles {
 	sort.Strings(out.IgnoredTofu)
 	return out
 }
+
+// ProvliftOverrideFile is the override file provlift writes while it runs
+// Terraform with planned provider versions (initWithPlannedProviders in
+// internal/cli). Discovery skips it.
+const ProvliftOverrideFile = "provlift_override.tf"
+
+// isOverrideFile reports whether name is an override file by Terraform's
+// naming rule: override.tf or a name ending in _override.tf (and the same
+// for .tofu, which OpenTofu loads).
+func isOverrideFile(name string) bool {
+	for _, ext := range []string{".tf", ".tofu"} {
+		if base, ok := strings.CutSuffix(name, ext); ok {
+			return base == "override" || strings.HasSuffix(base, "_override")
+		}
+	}
+	return false
+}

@@ -166,6 +166,10 @@ name implies hashicorp/<name>, add an explicit source`.
   `PROVLIFT_TERRAFORM_BIN`). As in OpenTofu, `X.tofu` shadows `X.tf`, so the
   `.tf` file is neither read nor edited. With Terraform, `.tofu` files are
   skipped with an info diagnostic.
+- A provider declared in an override file (`override.tf`, `*_override.tf`) is
+  reported at the override's location and `upgrade` edits the override, because
+  Terraform uses that entry. The "declared more than once" warning is only for
+  two primary files.
 - Provider requirements built from variables or `for` expressions cannot be
   statically resolved and are reported as diagnostics.
 - Constraints using `!=` or multiple disjoint ranges are refused, by design.
