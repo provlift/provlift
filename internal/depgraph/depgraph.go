@@ -114,11 +114,16 @@ func LoadRegistry(rootDir, registryHost string) ([]Requirement, error) {
 		return nil, err
 	}
 
+	modulesDir := filepath.Dir(manifestPath(rootDir))
+	byKey := make(map[string]int, len(manifest.Modules))
+	for i, entry := range manifest.Modules {
+		byKey[entry.Key] = i
+	}
+
 	var out []Requirement
 	for _, entry := range manifest.Modules {
-		// The empty key is the root module itself, and local sources are
-		// already covered by the ordinary scan (see Local).
-		if entry.Key == "" || isLocalSource(entry.Source) {
+		if entry.Key == "" {
+			// The root module itself.
 			continue
 		}
 
@@ -127,14 +132,31 @@ func LoadRegistry(rootDir, registryHost string) ([]Requirement, error) {
 			dir = filepath.Join(rootDir, filepath.FromSlash(dir))
 		}
 
+		module, source := entry.Key, entry.Source
+		if isLocalSource(entry.Source) {
+			// A local call made by the root, or by another repository-local
+			// module, is already covered by the ordinary scan (see Local). A
+			// local call made inside a vendored remote module lives under
+			// .terraform/modules, which the scan skips, so read it here and
+			// attribute it to the remote module that contains it.
+			if !within(modulesDir, dir) {
+				continue
+			}
+			parent, ok := remoteAncestor(manifest, byKey, entry.Key)
+			if !ok {
+				continue
+			}
+			module, source = parent.Key, parent.Source
+		}
+
 		for _, req := range discovery.RequirementsInRegistry(dir, registryHost) {
 			if req.Constraint == "" {
 				continue
 			}
 			out = append(out, Requirement{
-				Module:     entry.Key,
-				Source:     entry.Source,
-				Ref:        refOf(entry.Source),
+				Module:     module,
+				Source:     source,
+				Ref:        refOf(source),
 				Address:    req.Address,
 				Constraint: req.Constraint,
 			})
@@ -152,12 +174,44 @@ func LoadRegistry(rootDir, registryHost string) ([]Requirement, error) {
 
 // manifest is the part of modules.json this package reads.
 type manifest struct {
-	Modules []struct {
-		Key     string `json:"Key"`
-		Source  string `json:"Source"`
-		Version string `json:"Version"`
-		Dir     string `json:"Dir"`
-	} `json:"Modules"`
+	Modules []manifestEntry `json:"Modules"`
+}
+
+type manifestEntry struct {
+	Key     string `json:"Key"`
+	Source  string `json:"Source"`
+	Version string `json:"Version"`
+	Dir     string `json:"Dir"`
+}
+
+// remoteAncestor returns the nearest module call above key ("net" for
+// "net.sub.inner") whose source is not local: the vendored module whose
+// version has to change to lift a ceiling declared in one of its local
+// submodules.
+func remoteAncestor(m *manifest, byKey map[string]int, key string) (manifestEntry, bool) {
+	for {
+		i := strings.LastIndex(key, ".")
+		if i < 0 {
+			return manifestEntry{}, false
+		}
+		key = key[:i]
+		idx, ok := byKey[key]
+		if !ok {
+			return manifestEntry{}, false
+		}
+		if entry := m.Modules[idx]; !isLocalSource(entry.Source) {
+			return entry, true
+		}
+	}
+}
+
+// within reports whether path lies inside dir.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // readManifest returns nil, and no error, when rootDir has never been
