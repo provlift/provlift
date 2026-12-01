@@ -182,6 +182,11 @@ func scanDir(parser *hclparse.Parser, root, dir, registryHost string) (*model.Mo
 		})
 	}
 	for _, name := range files.HCL {
+		if name == ProvliftOverrideFile {
+			// provlift's own temporary pins (see initWithPlannedProviders),
+			// left behind only if a run was killed; never a user declaration.
+			continue
+		}
 		tfFiles = append(tfFiles, filepath.Join(dir, name))
 	}
 	if len(tfFiles) == 0 {
@@ -195,6 +200,11 @@ func scanDir(parser *hclparse.Parser, root, dir, registryHost string) (*model.Mo
 		return nil, nil, diags
 	}
 	sort.Strings(tfFiles)
+	// Terraform reads every primary file first and then applies override
+	// files in name order, so a declaration in an override file wins.
+	sort.SliceStable(tfFiles, func(i, j int) bool {
+		return !isOverrideFile(filepath.Base(tfFiles[i])) && isOverrideFile(filepath.Base(tfFiles[j]))
+	})
 
 	mod := &model.Module{
 		Dir:    dir,
@@ -203,6 +213,7 @@ func scanDir(parser *hclparse.Parser, root, dir, registryHost string) (*model.Mo
 
 	var childRefs []string
 	seenLocal := map[string]string{}
+	localIndex := map[string]int{}
 
 	for _, file := range tfFiles {
 		parsed, fileDiags := parseFile(parser, root, file, registryHost)
@@ -214,7 +225,21 @@ func scanDir(parser *hclparse.Parser, root, dir, registryHost string) (*model.Mo
 		if parsed.requiredVersion != "" {
 			mod.RequiredVersion = parsed.requiredVersion
 		}
+		override := isOverrideFile(filepath.Base(file))
 		for _, req := range parsed.requirements {
+			if override {
+				// An override entry replaces the whole entry for the same
+				// local name, as Terraform's NewModule does, so the effective
+				// constraint, its file and its byte range are the override's.
+				if i, ok := localIndex[req.LocalName]; ok {
+					mod.Requirements[i] = req
+				} else {
+					localIndex[req.LocalName] = len(mod.Requirements)
+					mod.Requirements = append(mod.Requirements, req)
+				}
+				seenLocal[req.LocalName] = fmt.Sprintf("%s:%d", req.ConstraintPos.File, req.ConstraintPos.Line)
+				continue
+			}
 			if prev, dup := seenLocal[req.LocalName]; dup {
 				diags = append(diags, model.Diagnostic{
 					Severity: "warning",
@@ -225,6 +250,7 @@ func scanDir(parser *hclparse.Parser, root, dir, registryHost string) (*model.Mo
 				continue
 			}
 			seenLocal[req.LocalName] = fmt.Sprintf("%s:%d", req.ConstraintPos.File, req.ConstraintPos.Line)
+			localIndex[req.LocalName] = len(mod.Requirements)
 			mod.Requirements = append(mod.Requirements, req)
 		}
 		for _, src := range parsed.localModuleSources {

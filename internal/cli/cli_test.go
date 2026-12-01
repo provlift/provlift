@@ -1394,3 +1394,34 @@ func TestCheckJSONReportsRegistryLookupFailures(t *testing.T) {
 		t.Fatalf("lookup_failures = %d, want 1", got.LookupFailures)
 	}
 }
+
+func TestUpgradeEditsOverrideFileConstraint(t *testing.T) {
+	const override = `terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.65"
+    }
+  }
+}
+`
+	h := newHarness(t, map[string]string{"override.tf": override})
+	before := h.mainTF(t)
+
+	err := h.run(t, newUpgradeCommand(h.opts),
+		"--provider", "azurerm", "--level", "major", "--exact-level", "--allow-major", "--skip-init")
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(h.dir, "override.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `version = "~> 5.0"`) {
+		t.Errorf("the override's constraint, which Terraform uses, was not raised:\n%s", got)
+	}
+	if h.mainTF(t) != before {
+		t.Errorf("the shadowed primary declaration must be untouched:\n%s", h.mainTF(t))
+	}
+}
