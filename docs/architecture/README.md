@@ -230,6 +230,11 @@ from overriding an operator's trusted environment-selected executable.
 - `.tf.json` is reported but not edited; a diagnostic is emitted. With
   OpenTofu, `.tofu` files are discovered and edited (`X.tofu` shadows `X.tf`)
   and `.tofu.json` is treated like `.tf.json`.
+- Override files (`override.tf`, `*_override.tf`, and the `.tofu` forms with
+  OpenTofu) are applied after the primary files, as Terraform applies them: an
+  override's `required_providers` entry replaces the primary entry for the same
+  local name, so `list` reports it and `upgrade` edits it. provlift's own
+  temporary `provlift_override.tf` is never scanned.
 - Requirements built from variables or `for` expressions cannot be statically
   resolved and are reported as diagnostics.
 - Constraints using `!=` or multiple disjoint ranges are refused by design.
