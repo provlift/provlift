@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.1](https://github.com/provlift/provlift/compare/v0.5.0...v0.5.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **depgraph:** read local submodules of vendored remote modules ([#122](https://github.com/provlift/provlift/issues/122)) ([eae6700](https://github.com/provlift/provlift/commit/eae670047b2acc87cbc2ce7174171114d8d61288))
+* **discovery:** apply override files after primary files ([#124](https://github.com/provlift/provlift/issues/124)) ([11b869c](https://github.com/provlift/provlift/commit/11b869cb245911a9158d331a7858b906d9404e75))
+* **upgrade:** skip providers whose registry lookup fails ([#123](https://github.com/provlift/provlift/issues/123)) ([b9d37d4](https://github.com/provlift/provlift/commit/b9d37d416ce1ea0dcd038e12891ac95bab20098e))
+
 ## [0.5.0](https://github.com/provlift/provlift/compare/v0.4.0...v0.5.0) (2026-11-23)
 
 
