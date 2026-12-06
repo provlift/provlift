@@ -123,6 +123,11 @@ known and attributed by path on any checkout. When one run also raises a shared
 module's own ceiling, the roots that call it are planned against the ceiling as
 it will stand after the edit.
 
+A downloaded module can call local submodules of its own (`source = "./sub"`).
+Terraform vendors those under `.terraform/modules` too, where the repository
+scan does not look, so provlift reads them from the module tree and attributes
+their ceilings to the downloaded module that contains them.
+
 **Naming a downloaded module requires the module tree to be on disk.** On a fresh
 checkout nothing has been vendored, so provlift falls back to the constraints
 Terraform recorded in `.terraform.lock.hcl`: the ceiling is still reported as

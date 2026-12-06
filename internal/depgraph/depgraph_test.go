@@ -278,3 +278,59 @@ func TestLabelFallsBackToModuleKey(t *testing.T) {
 		t.Errorf("Label() = %q, want azure_region", got)
 	}
 }
+
+func TestLoadReadsLocalSubmodulesOfVendoredModules(t *testing.T) {
+	// A remote module calls its own ./sub, which holds the provider ceiling.
+	// terraform get records the nested call with a local source and a Dir
+	// under .terraform/modules, which the repository scan never reads (#13).
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions := func(constraint string) string {
+		return `terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "` + constraint + `"
+    }
+  }
+}
+`
+	}
+	write(".terraform/modules/net/main.tf", "module \"sub\" {\n  source = \"./sub\"\n}\n")
+	write(".terraform/modules/net/sub/versions.tf", versions("< 4.70.0"))
+	write(".terraform/modules/net/sub/inner/versions.tf", versions(">= 4.10.0"))
+	// A local module of the repository itself, called by the root; the
+	// repository scan reports it, so Load must not report it again.
+	write("modules/shared/versions.tf", versions("< 5.0.0"))
+	write(".terraform/modules/modules.json", `{"Modules":[`+
+		`{"Key":"","Source":"","Dir":"."},`+
+		`{"Key":"net","Source":"git::https://github.com/acme/terraform-azurerm-net.git?ref=v1.2.0","Dir":".terraform/modules/net"},`+
+		`{"Key":"net.sub","Source":"./sub","Dir":".terraform/modules/net/sub"},`+
+		`{"Key":"net.sub.inner","Source":"./inner","Dir":".terraform/modules/net/sub/inner"},`+
+		`{"Key":"shared","Source":"./modules/shared","Dir":"modules/shared"}]}`)
+
+	reqs, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("got %d requirements, want the two nested submodules: %+v", len(reqs), reqs)
+	}
+	for _, r := range reqs {
+		if r.Module != "net" || r.Ref != "v1.2.0" || r.Label() != "terraform-azurerm-net v1.2.0" {
+			t.Errorf("nested requirement not attributed to the vendored parent: %+v (label %q)", r, r.Label())
+		}
+	}
+	if got := Constraint(For(reqs, azurerm(t))); got != "< 4.70.0, >= 4.10.0" && got != ">= 4.10.0, < 4.70.0" {
+		t.Errorf("Constraint() = %q, want both nested ceilings", got)
+	}
+}
