@@ -65,6 +65,7 @@ type Status struct {
 	BlockedByDependency bool `json:"blocked_by_dependency"`
 
 	Error string `json:"error,omitempty"`
+	Note  string `json:"note,omitempty"`
 
 	// Requirement is the declaration this status was built from, retained so a
 	// planned action can be turned into a byte-precise file edit.

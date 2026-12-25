@@ -17,7 +17,7 @@ The JSON schema follows semantic versioning:
 
 ## 1. `provlift list --json`
 
-Reports all declared provider requirements across all discovered modules in the repository.
+Reports declared provider requirements and provider selections found only in a root module's lock file.
 
 ### Example
 
@@ -85,11 +85,11 @@ Reports all declared provider requirements across all discovered modules in the 
 | `providers` | `array` | List of provider requirements found (`null` if none) | Required / Nullable |
 | `providers[].module` | `string` | Module directory relative to repository root (`.` for root) | Required |
 | `providers[].is_root` | `boolean` | `true` if this module can be initialized by Terraform directly; `false` if called as a child module | Required |
-| `providers[].local_name` | `string` | Local alias name of the provider in configuration | Required |
+| `providers[].local_name` | `string` | Local alias name of the provider in configuration, empty for a lock-only entry | Required |
 | `providers[].source` | `string` | Fully-qualified provider address | Required |
 | `providers[].constraint` | `string` | Constraint string declared in `required_providers` (e.g. `~> 4.65`), or empty string if unconstrained | Required |
 | `providers[].locked` | `string` | Currently locked version recorded in `.terraform.lock.hcl`, or empty string if unlocked | Required |
-| `providers[].declared_at` | `string` | File and line of the declaration (`<file>:<line>`) | Required |
+| `providers[].declared_at` | `string` | File and line of the declaration (`<file>:<line>`), or `(lock only)` when undeclared | Required |
 | `providers[].ignored` | `boolean` | `true` if the provider matches `providers.ignore` in repository policy | Required |
 | `modules` | `array` | Every discovered module (root modules only with `--roots-only`) and its Terraform/OpenTofu version; `[]` if none | Required |
 | `modules[].module` | `string` | Module directory relative to repository root (`.` for root) | Required |
@@ -162,10 +162,10 @@ Queries the provider registries to reconcile current versions against available 
 | `config_file` | `string` | Absolute path of the `.provlift.yaml` (or `--config` / `PROVLIFT_CONFIG` file) in use, or `""` when defaults apply | Required |
 | `providers` | `array` | Reconciled upgrade status for each provider requirement (`null` if none) | Required / Nullable |
 | `providers[].module` | `string` | Relative path of the module | Required |
-| `providers[].local_name` | `string` | Local alias name | Required |
+| `providers[].local_name` | `string` | Local alias name, empty for a lock-only entry | Required |
 | `providers[].source` | `string` | Fully-qualified provider address | Required |
 | `providers[].constraint` | `string` | Version constraint string | Optional (`omitempty`) |
-| `providers[].position` | `object` | Source location: `file` (`string`) and `line` (`integer`) | Required |
+| `providers[].position` | `object` | Source location: `file` (`string`) and `line` (`integer`); empty file and line 0 for a lock-only entry | Required |
 | `providers[].current` | `string` | Currently resolved version (from lockfile or constraint floor) | Optional (`omitempty`) |
 | `providers[].current_source` | `string` | How `current` was established: `"lock"`, `"constraint-floor"`, or `"unknown"` | Required |
 | `providers[].latest` | `string` | Newest release available in the registry | Optional (`omitempty`) |
@@ -179,6 +179,7 @@ Queries the provider registries to reconcile current versions against available 
 | `providers[].external_sources` | `array` | Modules imposing `external_constraint` (`[]string`) | Optional (`omitempty`) |
 | `providers[].blocked_by_dependency` | `boolean` | `true` if a dependency's constraint forbids the newest version | Required |
 | `providers[].error` | `string` | Registry lookup error message if lookup failed | Optional (`omitempty`) |
+| `providers[].note` | `string` | How to manage a provider found only in a lock file | Optional (`omitempty`) |
 | `upgrades_available` | `integer` | Count of requirements where an upgrade within `--level` is available | Required |
 | `diagnostics` | `array` | Non-fatal scan diagnostics, or `null` when none | Required / Nullable |
 
@@ -389,7 +390,7 @@ Executes or plans (`--dry-run`) provider updates across HCL declarations and loc
 | `plan.actions[].constraint.reason` | `string` | Explanation of why the constraint was or was not modified | Required |
 | `plan.skipped` | `array` | Providers considered but not upgraded | Optional (`omitempty`) |
 | `plan.skipped[].module` | `string` | Relative path of the module | Required |
-| `plan.skipped[].local_name` | `string` | Local alias name of the provider | Required |
+| `plan.skipped[].local_name` | `string` | Local alias name of the provider, empty for a lock-only entry | Required |
 | `plan.skipped[].source` | `string` | Fully-qualified provider address | Required |
 | `plan.skipped[].reason` | `string` | Explanation of why the provider was skipped | Required |
 | `changed_files` | `array` | Repository-relative paths of all modified HCL and lock files (`[]` when none) | Required |

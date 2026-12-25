@@ -4,7 +4,7 @@
 
 | Command | Purpose | Network | Writes files |
 |---|---|---|---|
-| `provlift list` | Inventory of declared providers | No | No |
+| `provlift list` | Inventory of declared and locked providers | No | No |
 | `provlift check` | Available upgrades, classified | Registry only | No |
 | `provlift drift` | Inconsistencies between modules | No | No |
 | `provlift upgrade` | Apply upgrades | Registry + providers | Yes |
@@ -36,6 +36,8 @@ for shell autocompletion (see [Shell completion](../installation/README.md#37-sh
 
 Fully offline. Shows every `required_providers` entry, the module it lives in,
 whether that module is a root or a child, and the exact file and line.
+Providers found only in a root module's lock file also appear, with
+`(lock only)` in the `DECLARED AT` column.
 
 ```
 MODULE           KIND   NAME    SOURCE               CONSTRAINT     LOCKED   DECLARED AT
@@ -107,6 +109,9 @@ provlift list --json
 ### 6.3 `provlift check`
 
 Compares the current version against the registry and classifies the gap.
+This includes providers found only in a root's lock file. Their current
+version comes from that file, and the report explains how to add the
+provider to `required_providers` so `upgrade` can manage it.
 
 ```
 MODULE  SOURCE               CONSTRAINT     CURRENT  PATCH  MINOR    LATEST  UPGRADE  BLOCKED
@@ -287,6 +292,9 @@ its reason in the plan's skipped list, and every other provider is still
 planned and applied. The command then exits `1` and prints `Error:` naming each
 failed lookup, so a CI job still notices; `--json` output keeps its usual
 top-level keys.
+
+Providers found only in a root's lock file appear under **Skipped**.
+Declare them in the root's `required_providers` to let `upgrade` manage them.
 
 **Examples**
 

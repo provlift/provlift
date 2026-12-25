@@ -28,7 +28,8 @@ func newListCommand(g *globalOptions) *cobra.Command {
 		Long: `Scans every Terraform directory under --dir and reports each provider
 requirement: its local name, fully qualified source, version constraint, the
 version currently recorded in .terraform.lock.hcl, and the file and line the
-constraint is declared on.
+constraint is declared on. Providers found only in a root's lock file are
+marked "(lock only)".
 
 --core lists each module's Terraform/OpenTofu version instead: the
 required_version it declares and the version named by the nearest
@@ -96,6 +97,22 @@ This command is entirely offline; it never contacts a registry.`,
 						displaySource: model.DisplaySource(req.Address),
 						displayFile: fmt.Sprintf("%s:%d",
 							fileWithinModule(mod.RelDir, req.ConstraintPos.File), req.ConstraintPos.Line),
+					})
+				}
+				for _, lock := range mod.LockOnlyProviders() {
+					ignored := ws.cfg.IsIgnored(lock.Address)
+					if !selectorsMatch(lock.Address, selectors) || (ignored && !showHidden) {
+						continue
+					}
+					rows = append(rows, row{
+						Module:        mod.RelDir,
+						IsRoot:        mod.IsRoot,
+						Source:        lock.Source,
+						Locked:        lock.Version,
+						Declared:      "(lock only)",
+						Ignored:       ignored,
+						displaySource: model.DisplaySource(lock.Address),
+						displayFile:   "(lock only)",
 					})
 				}
 			}

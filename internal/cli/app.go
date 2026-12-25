@@ -295,7 +295,29 @@ func supportsPlatforms(available []registry.Platform, requested []string) bool {
 	return true
 }
 
-func eligibleProviders(ws *workspace, selectors, modules []string) []model.Address {
+const lockOnlyProviderNote = "present only in the lock file; add it to required_providers to manage it"
+
+type lockOnlyProvider struct {
+	module *model.Module
+	lock   model.ProviderLock
+}
+
+func selectedLockOnlyProviders(ws *workspace, selectors, modules []string) []lockOnlyProvider {
+	var out []lockOnlyProvider
+	for _, mod := range ws.inv.Modules {
+		if !moduleMatches(mod.RelDir, modules) {
+			continue
+		}
+		for _, lock := range mod.LockOnlyProviders() {
+			if selectorsMatch(lock.Address, selectors) && !ws.cfg.IsIgnored(lock.Address) {
+				out = append(out, lockOnlyProvider{module: mod, lock: lock})
+			}
+		}
+	}
+	return out
+}
+
+func eligibleProviders(ws *workspace, selectors, modules []string, locked []lockOnlyProvider) []model.Address {
 	warnAmbiguousSelectors(ws.warnings, ws.inv, selectors, false)
 	seen := map[string]bool{}
 	var out []model.Address
@@ -309,6 +331,13 @@ func eligibleProviders(ws *workspace, selectors, modules []string) []model.Addre
 			}
 			seen[req.Address.String()] = true
 			out = append(out, req.Address)
+		}
+	}
+	for _, provider := range locked {
+		addr := provider.lock.Address
+		if !seen[addr.String()] {
+			seen[addr.String()] = true
+			out = append(out, addr)
 		}
 	}
 	return out
