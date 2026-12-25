@@ -200,12 +200,20 @@ func runUpgrade(cmd *cobra.Command, g *globalOptions, opts *upgradeOptions) (out
 	if len(platforms) == 0 {
 		platforms = ws.cfg.Platforms
 	}
-	vs := fetchVersions(ctx, ws.reg, eligibleProviders(ws, opts.selectors, opts.modules), platforms)
-	statuses := collectStatuses(ws, vs, opts.selectors, opts.modules, g.includePrerelease)
+	vs := fetchVersions(ctx, ws.reg, eligibleProviders(ws, opts.selectors, opts.modules, nil), platforms)
+	statuses := collectStatuses(ws, vs, opts.selectors, opts.modules, nil, g.includePrerelease)
 
 	plan, lookupErr, err := buildPlan(ws, statuses, vs, requested, explicit, opts.pinUnconstrained, opts.raiseFloor, opts.nextMajor, opts.exactLevel, g.includePrerelease)
 	if err != nil {
 		return exitWith(ExitError, err)
+	}
+	for _, provider := range selectedLockOnlyProviders(ws, opts.selectors, opts.modules) {
+		plan.Skipped = append(plan.Skipped, upgrade.Skip{
+			Module:  provider.module.RelDir,
+			Source:  provider.lock.Source,
+			Address: provider.lock.Address,
+			Reason:  lockOnlyProviderNote,
+		})
 	}
 	// A failed registry lookup skips only that provider (see fetchVersions):
 	// the others are planned and applied, and the command still exits

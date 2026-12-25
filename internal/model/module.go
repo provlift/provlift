@@ -116,6 +116,23 @@ func (m *Module) Requirement(addr Address) (ProviderRequirement, bool) {
 	return ProviderRequirement{}, false
 }
 
+// LockOnlyProviders lists provider selections with no declaration in this root.
+func (m *Module) LockOnlyProviders() []ProviderLock {
+	if !m.IsRoot {
+		return nil
+	}
+	var locks []ProviderLock
+	for _, lock := range m.Locks {
+		if _, declared := m.Requirement(lock.Address); !declared {
+			locks = append(locks, lock)
+		}
+	}
+	sort.Slice(locks, func(i, j int) bool {
+		return locks[i].Address.String() < locks[j].Address.String()
+	})
+	return locks
+}
+
 // Inventory is the result of scanning a repository.
 type Inventory struct {
 	Root    string    `json:"root"`

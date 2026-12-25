@@ -354,7 +354,7 @@ func TestOpenWarnsOnCrossNamespaceDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := eligibleProviders(ws, nil, nil); len(got) != 1 || got[0].Namespace != "integrations" {
+	if got := eligibleProviders(ws, nil, nil, nil); len(got) != 1 || got[0].Namespace != "integrations" {
 		t.Fatalf("eligibleProviders = %v, want only integrations/github", got)
 	}
 	if !strings.Contains(h.stderr.String(), `selector "hashicorp/azurerm" matches 2 namespaces`) {
