@@ -78,7 +78,11 @@ discover → read locks → resolve versions → classify → plan → edit → 
 2. **Read locks** — parse `.terraform.lock.hcl` where present.
 3. **Resolve versions** — registry protocol: service discovery at
    `/.well-known/terraform.json`, then `GET <providers.v1>/<ns>/<type>/versions`.
-   Concurrent, cached per run, retried on 429/5xx. Sources without a hostname
+   Concurrent callers share a lookup for each host or provider, and results
+   are cached for the run. The client retries 429 and 5xx responses with
+   jittered backoff. On 429 and 503 it honors a valid `Retry-After` delay
+   up to 30 seconds. A 404 on discovery names the discovery URL.
+   Sources without a hostname
    resolve to `registry.terraform.io`, or to `registry.opentofu.org` when the
    configured binary is OpenTofu (`tofu`).
 4. **Classify** — patch / minor / major. `0.x` minor bumps are flagged breaking.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/provlift/provlift/internal/model"
 )
@@ -190,6 +191,180 @@ func TestVersionsRetriesServerErrors(t *testing.T) {
 	client := reg.client()
 	if _, err := client.Versions(context.Background(), reg.address(t, "hashicorp/azurerm")); err != nil {
 		t.Fatalf("Versions should have retried past a 500: %v", err)
+	}
+}
+
+func TestVersionsHonorsRetryAfter(t *testing.T) {
+	timestamps := make(chan time.Time, 3)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == discoveryPath {
+			fmt.Fprint(w, `{"providers.v1":"/v1/providers/"}`)
+			return
+		}
+		timestamps <- time.Now()
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, azurermVersions)
+	}))
+	defer server.Close()
+	reg := &testRegistry{host: strings.TrimPrefix(server.URL, "http://")}
+
+	if _, err := reg.client().Versions(t.Context(), reg.address(t, "hashicorp/azurerm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("versions requests = %d, want 2", got)
+	}
+	first, second := <-timestamps, <-timestamps
+	if elapsed := second.Sub(first); elapsed < 2*time.Second {
+		t.Fatalf("retried after %v, want at least 2s", elapsed)
+	}
+}
+
+func TestRetryAfterParsesDatesAndCapsDelay(t *testing.T) {
+	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"0", 0},
+		{"3600", 30 * time.Second},
+		{now.Add(8 * time.Second).Format(http.TimeFormat), 8 * time.Second},
+		{now.Add(-2 * time.Second).Format(http.TimeFormat), 0},
+		{"invalid", -1},
+	} {
+		if got := retryAfter(tc.header, now); got != tc.want {
+			t.Errorf("retryAfter(%q) = %v, want %v", tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestVersionsDoesNotCacheCanceledRetry(t *testing.T) {
+	var calls atomic.Int32
+	requested := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == discoveryPath {
+			fmt.Fprint(w, `{"providers.v1":"/v1/providers/"}`)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", time.Now().Add(time.Minute).UTC().Format(http.TimeFormat))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			close(requested)
+			return
+		}
+		fmt.Fprint(w, azurermVersions)
+	}))
+	defer server.Close()
+	reg := &testRegistry{host: strings.TrimPrefix(server.URL, "http://")}
+	client := reg.client()
+	addr := reg.address(t, "hashicorp/azurerm")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.Versions(ctx, addr)
+		result <- err
+	}()
+	select {
+	case <-requested:
+		cancel()
+	case <-time.After(3 * time.Second):
+		t.Fatal("versions request did not reach the registry")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled lookup returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("lookup did not stop on cancellation")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("canceled lookup made %d requests, want 1", got)
+	}
+	if _, err := client.Versions(t.Context(), addr); err != nil {
+		t.Fatalf("canceled lookup poisoned the cache: %v", err)
+	}
+}
+
+func TestVersionsSharesConcurrentLookups(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		distinct     bool
+		wantVersions int32
+	}{
+		{name: "same provider", wantVersions: 1},
+		{name: "different providers on one host", distinct: true, wantVersions: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var discoveryCalls, versionCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == discoveryPath {
+					discoveryCalls.Add(1)
+					// Keep discovery in flight while the other clients call Versions.
+					time.Sleep(50 * time.Millisecond)
+					fmt.Fprint(w, `{"providers.v1":"/v1/providers/"}`)
+					return
+				}
+				versionCalls.Add(1)
+				fmt.Fprint(w, azurermVersions)
+			}))
+			defer server.Close()
+			reg := &testRegistry{host: strings.TrimPrefix(server.URL, "http://")}
+			client := reg.client()
+			start := make(chan struct{})
+			results := make(chan error, 6)
+			for i := range 6 {
+				name := "hashicorp/azurerm"
+				if tc.distinct {
+					name = fmt.Sprintf("hashicorp/provider%d", i)
+				}
+				addr := reg.address(t, name)
+				go func() {
+					<-start
+					_, err := client.Versions(t.Context(), addr)
+					results <- err
+				}()
+			}
+			close(start)
+			for range 6 {
+				if err := <-results; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := discoveryCalls.Load(); got != 1 {
+				t.Errorf("service discovery requests = %d, want 1", got)
+			}
+			if got := versionCalls.Load(); got != tc.wantVersions {
+				t.Errorf("versions requests = %d, want %d", got, tc.wantVersions)
+			}
+		})
+	}
+}
+
+func TestVersionsReportsAndCachesDiscoveryNotFound(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	reg := &testRegistry{host: strings.TrimPrefix(server.URL, "http://")}
+	client := reg.client()
+
+	for _, name := range []string{"hashicorp/azurerm", "hashicorp/random"} {
+		_, err := client.Versions(t.Context(), reg.address(t, name))
+		if err == nil || errors.Is(err, ErrProviderNotFound) || !strings.Contains(err.Error(), server.URL+discoveryPath) {
+			t.Errorf("error = %v, want discovery-specific error naming %s", err, server.URL+discoveryPath)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("service discovery requests = %d, want 1", got)
 	}
 }
 

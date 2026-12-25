@@ -11,12 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	version "github.com/hashicorp/go-version"
@@ -35,6 +36,8 @@ const (
 // separately from transport failures so the CLI can tell "you typed the wrong
 // name" apart from "the network is down".
 var ErrProviderNotFound = errors.New("provider not found in registry")
+
+var errEndpointNotFound = errors.New("registry endpoint returned HTTP 404")
 
 // Version is one published release of a provider.
 type Version struct {
@@ -58,9 +61,8 @@ type Client struct {
 	// scheme is always https in production; tests point it at a local server.
 	scheme string
 
-	mu       sync.Mutex
-	services map[string]string    // host -> providers.v1 base URL
-	versions map[string][]Version // provider address -> cached versions
+	services lookupCache[string]    // host -> providers.v1 base URL
+	versions lookupCache[[]Version] // provider address -> versions
 }
 
 // Option customises a Client.
@@ -89,8 +91,6 @@ func New(opts ...Option) *Client {
 		creds:      DefaultCredentials(),
 		userAgent:  defaultUserAgent,
 		scheme:     "https",
-		services:   map[string]string{},
-		versions:   map[string][]Version{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -100,15 +100,12 @@ func New(opts ...Option) *Client {
 
 // Versions returns every published version of addr, newest last.
 func (c *Client) Versions(ctx context.Context, addr model.Address) ([]Version, error) {
-	key := addr.String()
+	return c.versions.get(ctx, addr.String(), func() ([]Version, error) {
+		return c.loadVersions(ctx, addr)
+	})
+}
 
-	c.mu.Lock()
-	cached, ok := c.versions[key]
-	c.mu.Unlock()
-	if ok {
-		return cached, nil
-	}
-
+func (c *Client) loadVersions(ctx context.Context, addr model.Address) ([]Version, error) {
 	base, err := c.serviceURL(ctx, addr.Hostname.String())
 	if err != nil {
 		return nil, err
@@ -134,6 +131,9 @@ func (c *Client) Versions(ctx context.Context, addr model.Address) ([]Version, e
 		return nil, fmt.Errorf("provider service endpoint changed registry host")
 	}
 	if err := c.getJSON(ctx, endpoint, credentialHost, &payload); err != nil {
+		if errors.Is(err, errEndpointNotFound) {
+			err = fmt.Errorf("%w (%s)", ErrProviderNotFound, endpoint)
+		}
 		return nil, fmt.Errorf("listing versions for %s: %w", addr.ForDisplay(), err)
 	}
 
@@ -154,9 +154,6 @@ func (c *Client) Versions(ctx context.Context, addr model.Address) ([]Version, e
 		return out[i].Version.LessThan(out[j].Version)
 	})
 
-	c.mu.Lock()
-	c.versions[key] = out
-	c.mu.Unlock()
 	return out, nil
 }
 
@@ -174,17 +171,19 @@ func endpointHost(endpoint, scheme string) (string, error) {
 // serviceURL resolves a hostname to its providers.v1 endpoint using remote
 // service discovery, which is what allows private registries to work.
 func (c *Client) serviceURL(ctx context.Context, host string) (string, error) {
-	c.mu.Lock()
-	cached, ok := c.services[host]
-	c.mu.Unlock()
-	if ok {
-		return cached, nil
-	}
+	return c.services.get(ctx, host, func() (string, error) {
+		return c.discoverServiceURL(ctx, host)
+	})
+}
 
+func (c *Client) discoverServiceURL(ctx context.Context, host string) (string, error) {
 	discoveryURL := c.scheme + "://" + host + discoveryPath
 
 	var doc map[string]any
 	if err := c.getJSON(ctx, discoveryURL, host, &doc); err != nil {
+		if errors.Is(err, errEndpointNotFound) {
+			return "", fmt.Errorf("host %s does not implement Terraform service discovery (GET %s returned HTTP 404)", host, discoveryURL)
+		}
 		return "", fmt.Errorf("service discovery for %s: %w", host, err)
 	}
 
@@ -193,15 +192,7 @@ func (c *Client) serviceURL(ctx context.Context, host string) (string, error) {
 		return "", fmt.Errorf("host %s does not advertise a %s endpoint", host, providersV1Key)
 	}
 
-	resolved, err := c.resolveServicePath(host, raw)
-	if err != nil {
-		return "", err
-	}
-
-	c.mu.Lock()
-	c.services[host] = resolved
-	c.mu.Unlock()
-	return resolved, nil
+	return c.resolveServicePath(host, raw)
 }
 
 func (c *Client) resolveServicePath(host, raw string) (string, error) {
@@ -228,33 +219,51 @@ func (c *Client) resolveServicePath(host, raw string) (string, error) {
 func (c *Client) getJSON(ctx context.Context, endpoint, host string, out any) error {
 	const attempts = 3
 
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		body, retryable, err := c.get(ctx, endpoint, host)
+	for attempt := 0; ; attempt++ {
+		body, retryable, delay, err := c.get(ctx, endpoint, host)
 		if err == nil {
 			if err := json.Unmarshal(body, out); err != nil {
 				return fmt.Errorf("decoding response from %s: %w", endpoint, err)
 			}
 			return nil
 		}
-		lastErr = err
-		if !retryable || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !retryable || attempt == attempts-1 {
 			return err
+		}
+		if delay < 0 {
+			backoff := (500 * time.Millisecond) << attempt
+			delay = backoff/2 + rand.N(backoff/2)
 		}
 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
-	return lastErr
 }
 
-func (c *Client) get(ctx context.Context, endpoint, host string) (body []byte, retryable bool, err error) {
+// retryAfter returns -1 when the registry did not send a usable delay.
+func retryAfter(header string, now time.Time) time.Duration {
+	const maxDelay = 30 * time.Second
+
+	header = strings.TrimSpace(header)
+	if seconds, err := strconv.ParseUint(header, 10, 64); err == nil {
+		return time.Duration(min(seconds, uint64(maxDelay/time.Second))) * time.Second
+	}
+	if date, err := http.ParseTime(header); err == nil {
+		return max(0, min(date.Sub(now), maxDelay))
+	}
+	return -1
+}
+
+func (c *Client) get(ctx context.Context, endpoint, host string) ([]byte, bool, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
@@ -283,33 +292,36 @@ func (c *Client) get(ctx context.Context, endpoint, host string) (body []byte, r
 		if cause, ok := networkCause(err); ok && ctx.Err() == nil {
 			// DNS and connection failures read better as the host that could not
 			// be reached than as Go's full request error.
-			return nil, true, fmt.Errorf("cannot reach registry %s: %w", host, cause)
+			return nil, true, -1, fmt.Errorf("cannot reach registry %s: %w", host, cause)
 		}
-		return nil, true, fmt.Errorf("requesting %s: %w", endpoint, err)
+		return nil, true, -1, fmt.Errorf("requesting %s: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	// Cap the read so a misbehaving endpoint cannot exhaust memory.
-	body, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, true, fmt.Errorf("reading response from %s: %w", endpoint, err)
+		return nil, true, -1, fmt.Errorf("reading response from %s: %w", endpoint, err)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, false, fmt.Errorf("response from %s exceeds 16 MiB", endpoint)
+		return nil, false, 0, fmt.Errorf("response from %s exceeds 16 MiB", endpoint)
 	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:
-		return body, false, nil
+		return body, false, 0, nil
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, false, fmt.Errorf("%w (%s)", ErrProviderNotFound, endpoint)
+		return nil, false, 0, errEndpointNotFound
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-		return nil, false, fmt.Errorf("registry %s rejected the request (HTTP %d); set a token via TF_TOKEN_%s or `terraform login`",
+		return nil, false, 0, fmt.Errorf("registry %s rejected the request (HTTP %d); set a token via TF_TOKEN_%s or `terraform login`",
 			host, resp.StatusCode, EnvVarSuffix(host))
-	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
-		return nil, true, fmt.Errorf("registry %s returned HTTP %d", host, resp.StatusCode)
+	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable:
+		delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, true, delay, fmt.Errorf("registry %s returned HTTP %d", host, resp.StatusCode)
+	case resp.StatusCode >= 500:
+		return nil, true, -1, fmt.Errorf("registry %s returned HTTP %d", host, resp.StatusCode)
 	default:
-		return nil, false, fmt.Errorf("registry %s returned HTTP %d", host, resp.StatusCode)
+		return nil, false, 0, fmt.Errorf("registry %s returned HTTP %d", host, resp.StatusCode)
 	}
 }
 
