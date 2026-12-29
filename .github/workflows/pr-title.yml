@@ -4,10 +4,10 @@ name: PR title
 # main, and Release Please builds the changelog and picks the version bump from
 # those messages. A title that is not a Conventional Commit would be ignored.
 on:
-  # pull_request_target also runs for pull requests from forks. That is safe
-  # here because the job never checks out or runs code from the pull request;
-  # the action reads only the title.
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks that event on public repositories by
+  # default, and reading the title needs only the read-only token that pull
+  # requests from forks get.
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
