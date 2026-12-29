@@ -95,18 +95,15 @@ jobs:
           version: v2.15.0
 
   unit-tests:
-    # The Ubuntu leg keeps the original job name, which the Protect main ruleset
-    # requires as a status check. The other legs are named after their runner.
-    name: ${{ matrix.os == 'ubuntu-latest' && 'Go unit and package tests' || format('Go unit tests ({0})', matrix.os) }}
+    # The Protect main ruleset requires this name as a status check, so it must
+    # stay a plain string outside a matrix. GitHub does not evaluate matrix
+    # expressions in the name of a skipped job, so a docs-only pull request
+    # would wait forever for a check that is never reported.
+    name: Go unit and package tests
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      # Let every platform report, so one failure does not hide another.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -118,17 +115,52 @@ jobs:
       # CGO is free on Linux runners, so there is no reason not to run the
       # race detector on every commit.
       - name: Run tests with race detection and coverage
-        if: runner.os == 'Linux'
         env:
           CGO_ENABLED: 1
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
 
-      # Users run the tool on Windows and macOS, where some paths differ
-      # (credential files, atomic file replacement, .exe names). -race needs a
-      # C toolchain on Windows, so the race detector and the coverage gate stay
-      # on Linux.
+      - name: Report coverage
+        run: |
+          go tool cover -func=coverage.out | tail -n 1
+          total=$(go tool cover -func=coverage.out | awk 'END {print substr($3, 1, length($3)-1)}')
+          echo "### Coverage: ${total}%" >> "$GITHUB_STEP_SUMMARY"
+          # The tool edits users' Terraform in place, so thin coverage is
+          # not a style question.
+          awk -v t="$total" 'BEGIN { exit (t < 80) ? 1 : 0 }' || {
+            echo "::error::coverage ${total}% is below the 80% minimum"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage.out
+
+  unit-tests-other-platforms:
+    # Users run the tool on Windows and macOS, where some paths differ
+    # (credential files, atomic file replacement, .exe names). -race needs a
+    # C toolchain on Windows, so the race detector and the coverage gate stay
+    # in the job above.
+    name: Go unit tests (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      # Let every platform report, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: Run tests
-        if: runner.os != 'Linux'
         run: go test ./...
 
       # The workflow shell tests skip, rather than fail, when Bash or jq is
@@ -145,25 +177,6 @@ jobs:
             echo "::error::the workflow tests were skipped on ${RUNNER_OS}"
             exit 1
           fi
-
-      - name: Report coverage
-        if: runner.os == 'Linux'
-        run: |
-          go tool cover -func=coverage.out | tail -n 1
-          total=$(go tool cover -func=coverage.out | awk 'END {print substr($3, 1, length($3)-1)}')
-          echo "### Coverage: ${total}%" >> "$GITHUB_STEP_SUMMARY"
-          # The tool edits users' Terraform in place, so thin coverage is
-          # not a style question.
-          awk -v t="$total" 'BEGIN { exit (t < 80) ? 1 : 0 }' || {
-            echo "::error::coverage ${total}% is below the 80% minimum"
-            exit 1
-          }
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && runner.os == 'Linux'
-        with:
-          name: coverage
-          path: coverage.out
 
   workflows:
     name: Lint workflows
