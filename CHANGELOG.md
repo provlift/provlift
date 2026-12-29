@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/provlift/provlift/compare/v0.5.1...v0.5.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **registry:** honor retry hints and share provider lookups ([#127](https://github.com/provlift/provlift/issues/127)) ([f4a25af](https://github.com/provlift/provlift/commit/f4a25af426876e5fd0942d74fab18cb99b065cf4))
+
 ## [0.5.1](https://github.com/provlift/provlift/compare/v0.5.0...v0.5.1) (2026-12-06)
 
 
