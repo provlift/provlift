@@ -65,6 +65,12 @@ type Status struct {
 	BlockedByDependency bool `json:"blocked_by_dependency"`
 
 	Error string `json:"error,omitempty"`
+	Note  string `json:"note,omitempty"`
+
+	// LockOnly marks a provider that appears only in a root's lock file. It is
+	// shown, but no upgrade command can act on it, so it is left out of the
+	// upgrade count and the exit code.
+	LockOnly bool `json:"-"`
 
 	// Requirement is the declaration this status was built from, retained so a
 	// planned action can be turned into a byte-precise file edit.

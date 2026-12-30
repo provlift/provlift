@@ -17,7 +17,7 @@ import (
 )
 
 // collectStatuses reconciles every matching requirement against the registry.
-func collectStatuses(ws *workspace, vs versionSet, selectors, modules []string, includePrerelease bool) []*upgrade.Status {
+func collectStatuses(ws *workspace, vs versionSet, selectors, modules []string, locked []lockOnlyProvider, includePrerelease bool) []*upgrade.Status {
 	deps := loadDependencyConstraints(ws)
 
 	var out []*upgrade.Status
@@ -31,6 +31,14 @@ func collectStatuses(ws *workspace, vs versionSet, selectors, modules []string, 
 			}
 			out = append(out, buildStatus(ws, deps, vs, mod, req, includePrerelease))
 		}
+	}
+	for _, provider := range locked {
+		lock := provider.lock
+		req := model.ProviderRequirement{Address: lock.Address, Source: lock.Source}
+		st := buildStatus(ws, deps, vs, provider.module, req, includePrerelease)
+		st.Note = lockOnlyProviderNote
+		st.LockOnly = true
+		out = append(out, st)
 	}
 	return out
 }
@@ -219,6 +227,8 @@ patch, minor or major upgrade.
 The current version is read from .terraform.lock.hcl when the module has been
 initialised. Otherwise it falls back to the lowest version the declared
 constraint allows, and the source is reported so the difference is visible.
+A provider present only in a root's lock file is reported with its locked
+version and a note explaining how to bring it under management.
 
 "BLOCKED" marks a provider where a newer version exists but the declared
 constraint forbids it; ` + "`provlift upgrade`" + ` will rewrite the constraint in that case.
@@ -243,15 +253,24 @@ Read-only: this command never modifies files.`,
 				return exitWith(ExitError, err)
 			}
 
-			vs := fetchVersions(cmd.Context(), ws.reg, eligibleProviders(ws, selectors, modules), ws.cfg.Platforms)
-			statuses := collectStatuses(ws, vs, selectors, modules, g.includePrerelease)
+			locked := selectedLockOnlyProviders(ws, selectors, modules)
+			vs := fetchVersions(cmd.Context(), ws.reg, eligibleProviders(ws, selectors, modules, locked), ws.cfg.Platforms)
+			statuses := collectStatuses(ws, vs, selectors, modules, locked, g.includePrerelease)
 
+			// Lock-only providers are shown with the upgrade the registry
+			// offers, but `upgrade` cannot act on them, so counting them would
+			// fail a CI gate with nothing to fix.
 			upgradable := 0
+			counted := 0
 			lookupFailures := 0
 			for _, st := range statuses {
 				if st.Error != "" {
 					lookupFailures++
 				}
+				if st.LockOnly {
+					continue
+				}
+				counted++
 				if st.Available != upgrade.LevelNone && maxLevel.Allows(st.Available) {
 					upgradable++
 				}
@@ -306,6 +325,9 @@ Read-only: this command never modifies files.`,
 				}
 
 				for _, st := range statuses {
+					if st.Note != "" {
+						fmt.Fprintf(g.stdout(), "\n%s in %s: %s.\n", model.DisplaySource(st.Address), st.Module, st.Note)
+					}
 					if st.Error != "" {
 						fmt.Fprintf(g.stderr(), "\nCould not query %s: %s\n", st.Source, st.Error)
 					}
@@ -339,8 +361,10 @@ Read-only: this command never modifies files.`,
 						pluralModules(len(st.ExternalSources)))
 				}
 
-				fmt.Fprintf(g.stdout(), "\n%d of %d provider requirement(s) have an upgrade available.\n",
-					upgradable, len(statuses))
+				if counted > 0 {
+					fmt.Fprintf(g.stdout(), "\n%d of %d provider requirement(s) have an upgrade available.\n",
+						upgradable, counted)
+				}
 				printDiagnostics(g, ws)
 			}
 
